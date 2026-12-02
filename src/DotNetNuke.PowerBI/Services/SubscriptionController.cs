@@ -466,9 +466,9 @@ namespace DotNetNuke.PowerBI.Services
                     {
                         System.Web.HttpContext.Current = httpContext;
                         var common = new Components.Common();
-                        var accessToken = await common.GetTokenCredentials(settings);
+                        var tokenProvider = new Components.SubscriptionTokenProvider(common, settings);
                         var processor = new Components.SubscriptionProcessor(common);
-                        await processor.ProcessSubscriptionAsync(settings, accessToken, subscription, force: true, subscribers: subscribers);
+                        await processor.ProcessSubscriptionAsync(settings, tokenProvider, subscription, force: true, subscribers: subscribers);
                         job.Status = "Success";
                     }
                     catch (Exception ex)

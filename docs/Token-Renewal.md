@@ -1,6 +1,6 @@
 # Embed Token Renewal (App Owns Data)
 
-ContentView renews embed tokens without reloading the embedded content. It requests a new token five minutes before expiration; for tokens with less than ten minutes remaining, it renews halfway through the remaining lifetime. It also checks expiration when a background tab becomes visible or the page returns from the browser's back-forward cache.
+ContentView renews embed tokens without reloading the embedded content. It requests a new token five minutes before expiration; for tokens with less than ten minutes remaining, it renews halfway through the remaining lifetime. It also checks expiration when a background tab becomes visible, the window regains focus, or the page returns from the browser's back-forward cache. Pending checks never wait more than one minute and compare against the wall clock, so renewal resumes after device sleep even when timers were paused and no visibility change occurs. If Power BI raises a `TokenExpired` error, a renewal is requested immediately.
 
 ## Security
 
@@ -8,9 +8,13 @@ The module-scoped `POST EmbedToken/Renew` WebAPI endpoint requires DNN module au
 
 ## Failure Handling
 
-Temporary failures are retried after 10 seconds with exponential backoff capped at 60 seconds. Each HTTP request has a 30-second timeout. Applying the token through the SDK also has a 30-second timeout, including application to a replacement report instance. An SDK call that never settles no longer blocks all subsequent renewals; if it later completes after a newer token was accepted, the newer token is reapplied. HTTP 401/403 stops renewal; the user must restore their session or permissions and reload the page.
+Temporary failures are retried after 10 seconds with exponential backoff capped at 60 seconds. Each HTTP request has a 30-second timeout. Applying the token through the SDK also has a 30-second timeout, including application to a replacement report instance. An SDK call that never settles no longer blocks all subsequent renewals; if it later completes after a newer token was accepted, the newer token is reapplied. Other HTTP 4xx responses (including 401/403) stop renewal and show a notice above the report asking the user to reload the page.
 
-Browsers can suspend background pages or the entire device, preventing JavaScript from running before expiration. Renewal checks resume when the page becomes visible, but this cannot guarantee that Power BI never displays an expiration error during suspension. Embed-token renewal does not restore an expired DNN login session.
+## DNN Session Keep-Alive
+
+Interacting with the embedded report never reaches DNN, and renewals are bounded by the Microsoft Entra token lifetime (typically 60–90 minutes), which can exceed the DNN forms authentication timeout. For authenticated users, ContentView therefore sends `POST EmbedToken/KeepAlive` every five minutes while the page is visible, sliding the DNN authentication ticket. Hidden tabs are not kept alive. If the keep-alive returns 401/403, renewal stops and the reload notice is shown.
+
+Browsers can suspend background pages or the entire device, preventing JavaScript from running before expiration. Renewal resumes within a minute of the page running again, but this cannot guarantee that Power BI never displays an expiration error during suspension. Embed-token renewal does not restore an expired DNN login session; see the keep-alive section above.
 
 ## Token Lifetime
 

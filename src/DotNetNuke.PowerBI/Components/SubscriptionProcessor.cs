@@ -49,7 +49,9 @@ namespace DotNetNuke.PowerBI.Components
         /// Processes a single subscription.
         /// </summary>
         /// <param name="setting">Power BI settings for the subscription workspace.</param>
-        /// <param name="accessToken">A valid Power BI access token.</param>
+        /// <param name="tokenProvider">
+        /// Supplies a Power BI access token with enough remaining validity before each export.
+        /// </param>
         /// <param name="subscription">The subscription to process.</param>
         /// <param name="force">
         /// When <c>true</c> the subscription is sent immediately ignoring the enabled flag and the
@@ -59,7 +61,7 @@ namespace DotNetNuke.PowerBI.Components
         /// Optional explicit list of subscribers. When <c>null</c> the subscribers are loaded from
         /// the repository using the subscription id. Used by "Run now" to test the current selection.
         /// </param>
-        public async Task ProcessSubscriptionAsync(PowerBISettings setting, string accessToken, Subscription subscription, bool force = false, IList<SubscriptionSubscriber> subscribers = null)
+        public async Task ProcessSubscriptionAsync(PowerBISettings setting, SubscriptionTokenProvider tokenProvider, Subscription subscription, bool force = false, IList<SubscriptionSubscriber> subscribers = null)
         {
             var portalSettings = new PortalSettings(subscription.PortalId);
 
@@ -96,6 +98,10 @@ namespace DotNetNuke.PowerBI.Components
                 .Where(subscriber => subscriber.UserId.HasValue)
                 .Select(subscriber => subscriber.UserId.Value);
 
+            // A failure for one recipient must not prevent the remaining recipients from
+            // receiving the report. Failures are collected and reported once all are processed.
+            var failedRecipients = new List<string>();
+
             foreach (var subscriptionSubscriber in subscriptionSubscribers)
             {
                 if (subscriptionSubscriber.UserId != null)
@@ -106,11 +112,11 @@ namespace DotNetNuke.PowerBI.Components
                         Note($"Skipped subscriber '{userInfo?.Email ?? subscriptionSubscriber.UserId.ToString()}' for '{subscription.Name}': no permission to the report.");
                         continue;
                     }
-                    await SendEmailAsync(setting, accessToken, subscription, userInfo, subject, portalSettings, bookmarkState);
+                    await TrySendEmailAsync(setting, tokenProvider, subscription, userInfo, subject, portalSettings, bookmarkState, failedRecipients);
                 }
                 else
                 {
-                    await ProcessRoleSubscribersAsync(setting, accessToken, subscription, portalSettings, subscriptionSubscriber, userIds, subject, objectPermissions, bookmarkState);
+                    await ProcessRoleSubscribersAsync(setting, tokenProvider, subscription, portalSettings, subscriptionSubscriber, userIds, subject, objectPermissions, bookmarkState, failedRecipients);
                 }
             }
 
@@ -120,6 +126,26 @@ namespace DotNetNuke.PowerBI.Components
             {
                 subscription.LastProcessedOn = DateTime.Now;
                 SubscriptionsRepository.Instance.EditSubscription(subscription);
+            }
+
+            if (failedRecipients.Count > 0)
+            {
+                throw new ApplicationException($"Subscription '{subscription.Name}' could not be sent to {failedRecipients.Count} recipient(s): {string.Join("; ", failedRecipients)}");
+            }
+        }
+
+        private async Task TrySendEmailAsync(PowerBISettings setting, SubscriptionTokenProvider tokenProvider, Subscription subscription, UserInfo userInfo, string subject, PortalSettings portalSettings, string bookmarkState, IList<string> failedRecipients)
+        {
+            try
+            {
+                await SendEmailAsync(setting, tokenProvider, subscription, userInfo, subject, portalSettings, bookmarkState);
+            }
+            catch (Exception ex)
+            {
+                var recipient = userInfo?.Email ?? userInfo?.Username;
+                Logger.Error($"Error sending subscription '{subscription.Name}' to '{recipient}'", ex);
+                Note($"Error sending '{subscription.Name}' to '{recipient}': {ex.Message}");
+                failedRecipients.Add($"{recipient} ({ex.Message})");
             }
         }
 
@@ -276,7 +302,7 @@ namespace DotNetNuke.PowerBI.Components
             return portalSettings?.DefaultLanguage;
         }
 
-        private async Task SendEmailAsync(PowerBISettings setting, string accessToken, Subscription subscription, UserInfo userInfo, string subject, PortalSettings portalSettings, string bookmarkState)
+        private async Task SendEmailAsync(PowerBISettings setting, SubscriptionTokenProvider tokenProvider, Subscription subscription, UserInfo userInfo, string subject, PortalSettings portalSettings, string bookmarkState)
         {
             // Build the email body in the recipient's language (falls back to English when no
             // localized template exists). The body is recipient-specific because the report name
@@ -293,6 +319,7 @@ namespace DotNetNuke.PowerBI.Components
             var rolesString = string.Join(",", roleList);
             const string reportName = "[[ReportName]]";
 
+            var accessToken = await tokenProvider.GetAccessTokenAsync();
             var attachment = await _common.ExportPowerBIReport(Guid.Parse(subscription.ReportId), accessToken, setting, subscription.ReportPages, rolesString, username, portalSettings.DefaultLanguage.ToLower(), bookmarkState);
 
             if (attachment == null)
@@ -347,14 +374,15 @@ namespace DotNetNuke.PowerBI.Components
 
         private async Task ProcessRoleSubscribersAsync(
             PowerBISettings setting,
-            string accessToken,
+            SubscriptionTokenProvider tokenProvider,
             Subscription subscription,
             PortalSettings portalSettings,
             SubscriptionSubscriber subscriptionSubscriber,
             IEnumerable<int> userIds,
             string subject,
             IList<ObjectPermission> objectPermissions,
-            string bookmarkState)
+            string bookmarkState,
+            IList<string> failedRecipients)
         {
             var roleController = new RoleController();
             var roleInfo = roleController.GetRoleById(portalSettings.PortalId, (int)subscriptionSubscriber.RoleId);
@@ -375,7 +403,7 @@ namespace DotNetNuke.PowerBI.Components
 
                 if (Mail.IsValidEmailAddress(user.Email, subscription.PortalId))
                 {
-                    await SendEmailAsync(setting, accessToken, subscription, user, subject, portalSettings, bookmarkState);
+                    await TrySendEmailAsync(setting, tokenProvider, subscription, user, subject, portalSettings, bookmarkState, failedRecipients);
                 }
             }
         }

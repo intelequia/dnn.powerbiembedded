@@ -9,7 +9,7 @@
         }
     }
 
-    function createTokenRenewal(context, getReport, config) {
+    function createTokenRenewal(context, getReport, config, onSessionLost) {
         var framework = $.ServicesFramework(context.ModuleId);
         var service = {
             controller: "EmbedToken",
@@ -24,11 +24,68 @@
         var paused = false;
         var retryDelay = 10000;
         var renewalAt = 0;
+        // Timers can be paused while the device sleeps and resume without a visibility change,
+        // so long delays are split and the wall clock is rechecked at least once a minute.
+        var maxTimerDelay = 60000;
+        // Embed token renewals can be further apart than the DNN forms authentication timeout,
+        // and report interaction never reaches DNN, so the session is kept alive while visible.
+        var keepAliveInterval = 5 * 60 * 1000;
+        var lastKeepAlive = Date.now();
+
+        function sessionLost() {
+            stop();
+            if (typeof onSessionLost === "function") {
+                onSessionLost();
+            }
+        }
+
+        function isPermanentFailure(error) {
+            return !!error && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429;
+        }
+
+        function keepAlive() {
+            if (!context.IsAuthenticated || document.hidden || Date.now() - lastKeepAlive < keepAliveInterval) {
+                return;
+            }
+            lastKeepAlive = Date.now();
+            $.ajax({
+                url: service.baseUrl + service.controller + "/KeepAlive",
+                type: "POST",
+                beforeSend: framework.setModuleHeaders,
+                timeout: 30000
+            }).fail(function (error) {
+                if (!stopped && error && (error.status === 401 || error.status === 403)) {
+                    console.error("DNN session is no longer valid");
+                    sessionLost();
+                }
+            });
+        }
 
         function schedule(delay) {
             clearTimeout(timer);
             if (!stopped && !paused) {
-                timer = setTimeout(check, Math.max(1000, delay));
+                timer = setTimeout(check, Math.min(maxTimerDelay, Math.max(1000, delay)));
+            }
+        }
+
+        function isTokenExpiredError(event) {
+            var detail = event && event.detail;
+            return !!detail && (detail.message === "TokenExpired" || detail.errorCode === "TokenExpired");
+        }
+
+        function onReportError(event) {
+            if (isTokenExpiredError(event) && !stopped && !renewing) {
+                renewalAt = 0;
+                check();
+            }
+        }
+
+        // Re-attached on every check: the report can be re-embedded and other code removes all
+        // handlers of an event with report.off(eventName).
+        function watchReport(report) {
+            if (report && typeof report.on === "function" && typeof report.off === "function") {
+                report.off("error", onReportError);
+                report.on("error", onReportError);
             }
         }
 
@@ -47,9 +104,9 @@
         function failed(error) {
             renewing = false;
             if (stopped) { return; }
-            if (error && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
-                stop();
+            if (isPermanentFailure(error)) {
                 console.error("Power BI token renewal request is no longer valid");
+                sessionLost();
                 return;
             }
             console.error("Power BI token renewal failed; retrying");
@@ -107,6 +164,8 @@
                 stop();
                 return;
             }
+            watchReport(getReport());
+            keepAlive();
             if (Date.now() < renewalAt) {
                 schedule(renewalAt - Date.now());
                 return;
@@ -162,11 +221,13 @@
             clearTimeout(timer);
             clearTimeout(applicationTimer);
             document.removeEventListener("visibilitychange", visible);
+            window.removeEventListener("focus", visible);
             window.removeEventListener("pagehide", pause);
             window.removeEventListener("pageshow", resume);
         }
 
         document.addEventListener("visibilitychange", visible);
+        window.addEventListener("focus", visible);
         window.addEventListener("pagehide", pause);
         window.addEventListener("pageshow", resume);
         setExpiration(context.Expiration);
@@ -811,7 +872,9 @@
             ? powerbi.embed(that.reportContainer, that.config)
             : powerbi.load(that.reportContainer, that.config);
 
-        createTokenRenewal(context, function () { return that.report; }, that.config);
+        createTokenRenewal(context, function () { return that.report; }, that.config, function () {
+            $('#pbiSessionExpired_' + context.ModuleId).show();
+        });
 
         if (!that.isDashboard) {
             //Getreport bookmarks

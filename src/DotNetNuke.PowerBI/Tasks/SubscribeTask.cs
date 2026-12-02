@@ -49,12 +49,12 @@ namespace DotNetNuke.PowerBI.Tasks
 
                 foreach (var setting in settings.AsParallel())
                 {
-                    var accessToken = common.GetTokenCredentials(setting).Result;
+                    var tokenProvider = new SubscriptionTokenProvider(common, setting);
                     var subscriptions = SubscriptionsRepository.Instance.GetSubscriptionsByWorkspaceId(setting.WorkspaceId, setting.PortalId);
 
                     foreach (var subscription in subscriptions.AsParallel())
                     {
-                        ProcessSubscription(processor, setting, accessToken, subscription);
+                        ProcessSubscription(processor, setting, tokenProvider, subscription);
                     }
                 }
 
@@ -67,11 +67,11 @@ namespace DotNetNuke.PowerBI.Tasks
             }
         }
 
-        private void ProcessSubscription(Components.SubscriptionProcessor processor, PowerBISettings setting, string accessToken, Subscription subscription)
+        private void ProcessSubscription(Components.SubscriptionProcessor processor, PowerBISettings setting, SubscriptionTokenProvider tokenProvider, Subscription subscription)
         {
             try
             {
-                processor.ProcessSubscriptionAsync(setting, accessToken, subscription).GetAwaiter().GetResult();
+                processor.ProcessSubscriptionAsync(setting, tokenProvider, subscription).GetAwaiter().GetResult();
             }
             catch (Exception ex)
             {
