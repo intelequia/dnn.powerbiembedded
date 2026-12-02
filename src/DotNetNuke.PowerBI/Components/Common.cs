@@ -193,12 +193,47 @@ namespace DotNetNuke.PowerBI.Components
             }
             return null;
         }
-        public async Task<AuthenticationResult> DoAuthenticationAsync(PowerBISettings setting)
+        /// <summary>
+        /// Acquires a brand new Azure AD access token, bypassing ADAL's shared token cache. The
+        /// shared cache hands out tokens that may expire in as little as 5 minutes, which is not
+        /// enough for long-running operations such as exporting a report for many recipients.
+        /// </summary>
+        public async Task<AuthenticationResult> AcquireFreshTokenAsync(PowerBISettings setting)
+        {
+            var error = ValidateSettings(setting);
+            if (error != null)
+            {
+                throw new Exception($"Error in AcquireFreshTokenAsync: {error}");
+            }
+            AuthenticationResult authenticationResult;
+            try
+            {
+                authenticationResult = await DoAuthenticationAsync(setting, new TokenCache()).ConfigureAwait(false);
+            }
+            catch (AggregateException exc)
+            {
+                throw new Exception(exc.InnerException.Message);
+            }
+
+            if (authenticationResult == null)
+            {
+                throw new Exception("Authentication Failed.");
+            }
+
+            return authenticationResult;
+        }
+
+        public Task<AuthenticationResult> DoAuthenticationAsync(PowerBISettings setting)
+        {
+            return DoAuthenticationAsync(setting, TokenCache.DefaultShared);
+        }
+
+        private async Task<AuthenticationResult> DoAuthenticationAsync(PowerBISettings setting, TokenCache tokenCache)
         {
             AuthenticationResult authenticationResult = null;
             if (setting.AuthenticationType.Equals("MasterUser"))
             {
-                var authenticationContext = new AuthenticationContext(setting.AuthorityUrl);
+                var authenticationContext = new AuthenticationContext(setting.AuthorityUrl, tokenCache);
 
                 // Authentication using master user credentials
                 var credential = new UserPasswordCredential(setting.Username, setting.Password);
@@ -208,7 +243,7 @@ namespace DotNetNuke.PowerBI.Components
             {
                 // For app only authentication, we need the specific tenant id in the authority url
                 var tenantSpecificURL = setting.AuthorityUrl.Replace("common", setting.ServicePrincipalTenant);
-                var authenticationContext = new AuthenticationContext(tenantSpecificURL);
+                var authenticationContext = new AuthenticationContext(tenantSpecificURL, tokenCache);
 
                 // Authentication using app credentials
                 var credential = new ClientCredential(setting.ServicePrincipalApplicationId, setting.ServicePrincipalApplicationSecret);
