@@ -28,6 +28,17 @@ namespace DotNetNuke.PowerBI.Services
 
         [HttpPost]
         [ValidateAntiForgeryToken]
+        public HttpResponseMessage KeepAlive()
+        {
+            // Interacting with an embedded report doesn't reach DNN, so the client pings this
+            // endpoint while the report is visible to slide the forms authentication ticket.
+            var response = Request.CreateResponse(UserInfo.UserID > 0 ? HttpStatusCode.NoContent : HttpStatusCode.Unauthorized);
+            response.Headers.CacheControl = new CacheControlHeaderValue { NoStore = true };
+            return response;
+        }
+
+        [HttpPost]
+        [ValidateAntiForgeryToken]
         public async Task<HttpResponseMessage> Renew(RenewTokenRequest request)
         {
             if (request == null || string.IsNullOrWhiteSpace(request.SettingsGroupId) ||

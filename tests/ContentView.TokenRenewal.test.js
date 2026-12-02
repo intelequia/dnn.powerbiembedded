@@ -14,6 +14,8 @@ function harness(minutes = 60) {
     const documentEvents = new Map();
     const windowEvents = new Map();
     const requests = [];
+    const keepAlives = [];
+    const sessionLost = [];
     const tokens = [];
     const sdkState = {
         configurationToken: 'initial',
@@ -26,6 +28,7 @@ function harness(minutes = 60) {
         SettingsGroupId: 'settings-group',
         Id: 'report-id',
         ContentType: 'report',
+        IsAuthenticated: true,
         Expiration: new Date(now + minutes * 60000).toISOString()
     };
     const report = {
@@ -60,8 +63,8 @@ function harness(minutes = 60) {
                 moduleId
             }),
             ajax: options => {
-                const request = { options, params: JSON.parse(options.data) };
-                requests.push(request);
+                const request = { options, params: options.data ? JSON.parse(options.data) : null };
+                (options.url.endsWith('/KeepAlive') ? keepAlives : requests).push(request);
                 const response = {
                     done: callback => { request.success = callback; return response; },
                     fail: callback => { request.fail = callback; return response; }
@@ -78,7 +81,7 @@ function harness(minutes = 60) {
     };
     vm.createContext(sandbox);
     vm.runInContext(renewalSource, sandbox);
-    sandbox.createTokenRenewal(context, () => report, config);
+    sandbox.createTokenRenewal(context, () => report, config, () => sessionLost.push(true));
 
     function advance(milliseconds, runTimers = true) {
         now += milliseconds;
@@ -92,7 +95,7 @@ function harness(minutes = 60) {
     }
 
     return {
-        context, config, report, requests, tokens, sdkState, timers, document, documentEvents, windowEvents,
+        context, config, report, requests, keepAlives, sessionLost, tokens, sdkState, timers, document, documentEvents, windowEvents,
         advance,
         expiration: minutesFromNow => new Date(now + minutesFromNow * 60000).toISOString(),
         startAnother: (anotherContext, anotherReport, anotherConfig) => sandbox.createTokenRenewal(anotherContext, () => anotherReport, anotherConfig),
@@ -194,7 +197,47 @@ test('stops on authorization failures', () => {
         assert.equal(state.requests.length, 1);
         assert.equal(state.timers.size, 0);
         assert.equal(state.documentEvents.size, 0);
+        assert.equal(state.sessionLost.length, 1);
     }
+});
+
+test('keeps the DNN session alive every five minutes only while visible', () => {
+    const state = harness();
+    for (let minute = 0; minute < 10; minute++) { state.advance(60000); }
+    assert.equal(state.keepAlives.length, 2);
+    assert.equal(state.keepAlives[0].options.type, 'POST');
+    assert.equal(typeof state.keepAlives[0].options.beforeSend, 'function');
+    state.document.hidden = true;
+    for (let minute = 0; minute < 10; minute++) { state.advance(60000); }
+    assert.equal(state.keepAlives.length, 2);
+    state.document.hidden = false;
+    state.advance(60000);
+    assert.equal(state.keepAlives.length, 3);
+});
+
+test('does not keep alive anonymous sessions', () => {
+    const state = harness();
+    state.context.IsAuthenticated = false;
+    for (let minute = 0; minute < 10; minute++) { state.advance(60000); }
+    assert.equal(state.keepAlives.length, 0);
+});
+
+test('stops and reports a lost session when keep-alive is rejected', () => {
+    const state = harness();
+    for (let minute = 0; minute < 5; minute++) { state.advance(60000); }
+    state.keepAlives[0].fail({ status: 401 });
+    assert.equal(state.sessionLost.length, 1);
+    assert.equal(state.timers.size, 0);
+    state.advance(60 * 60000);
+    assert.equal(state.requests.length, 0);
+});
+
+test('ignores transient keep-alive failures', () => {
+    const state = harness();
+    for (let minute = 0; minute < 5; minute++) { state.advance(60000); }
+    state.keepAlives[0].fail({ status: 503 });
+    assert.equal(state.sessionLost.length, 0);
+    assert.equal(state.timers.size, 1);
 });
 
 test('rejects malformed or expired renewal responses', () => {
@@ -234,5 +277,29 @@ test('resumes renewal after returning from browser back-forward cache', () => {
     state.windowEvents.get('pagehide')();
     state.advance(61 * 60000, false);
     state.windowEvents.get('pageshow')();
+    assert.equal(state.requests.length, 1);
+});
+
+test('renews after device sleep that paused timers without a visibility change', () => {
+    const state = harness();
+    state.advance(20 * 60000);
+    // Simulate a 45 minute sleep: wall clock advances but pending timers are delayed by the same amount.
+    const sleep = 45 * 60000;
+    state.timers.forEach(timer => { timer.at += sleep; });
+    state.advance(sleep, false);
+    state.advance(60000);
+    assert.equal(state.requests.length, 1);
+});
+
+test('renews immediately when Power BI reports an expired token', () => {
+    const state = harness();
+    const handlers = new Map();
+    state.report.on = (name, handler) => handlers.set(name, handler);
+    state.report.off = (name, handler) => { if (handlers.get(name) === handler) { handlers.delete(name); } };
+    state.advance(60000);
+    assert.equal(state.requests.length, 0);
+    handlers.get('error')({ detail: { message: 'SomethingElse' } });
+    assert.equal(state.requests.length, 0);
+    handlers.get('error')({ detail: { message: 'TokenExpired' } });
     assert.equal(state.requests.length, 1);
 });

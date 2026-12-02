@@ -195,6 +195,7 @@ namespace DotNetNuke.PowerBI.Controllers
                     model.ContentType,
                     Token = model.EmbedToken?.Token,
                     Expiration = model.EmbedToken?.Expiration.ToUniversalTime().ToString("o"),
+                    IsAuthenticated = User.UserID > 0,
                     embedService.Settings.SettingsGroupId,
                     model.EmbedUrl,
                     model.Id,

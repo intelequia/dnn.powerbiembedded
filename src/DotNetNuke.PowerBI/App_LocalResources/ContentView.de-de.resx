@@ -167,4 +167,10 @@
   <data name="SubscriptionOwnerUnavailable.Text" xml:space="preserve">
     <value>Benutzer nicht mehr verfügbar</value>
   </data>
+  <data name="SessionExpired.Text" xml:space="preserve">
+    <value>Ihre Sitzung ist abgelaufen oder Ihre Berechtigungen haben sich geändert, daher kann der Bericht nicht mehr aktualisiert werden.</value>
+  </data>
+  <data name="ReloadPage.Text" xml:space="preserve">
+    <value>Seite neu laden</value>
+  </data>
 </root>

@@ -305,4 +305,10 @@
   <data name="SubscriptionLastDayOfMonth.Text" xml:space="preserve"><value>Last day of the month</value></data>
   <data name="SubscriptionMonthDaysInvalid.Text" xml:space="preserve"><value>Enter days from 1 to 31, separated by commas (e.g. 1,27-30).</value></data>
   <data name="SubscriptionMyChangesCaptureError.Text" xml:space="preserve"><value>Could not capture the current report state. Please try again before saving or sending.</value></data>
+  <data name="SessionExpired.Text" xml:space="preserve">
+    <value>Your session has expired or your access has changed, so the report can no longer be refreshed.</value>
+  </data>
+  <data name="ReloadPage.Text" xml:space="preserve">
+    <value>Reload the page</value>
+  </data>
 </root>
